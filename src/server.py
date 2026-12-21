@@ -20,11 +20,12 @@ READONLY = ToolAnnotations(readOnlyHint=True)
 async def chat(
     prompt: str,
     session: Optional[str] = None,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     system_prompt: Optional[str] = None,
     agent_count: Optional[int] = None,
     service_tier: Optional[str] = None,
     guidelines: Optional[Dict[str, str]] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Send a text prompt to a Grok model and return its reply.
@@ -35,12 +36,14 @@ async def chat(
     Args:
         prompt: User message to send to the model.
         session: Optional session name. Loads and appends history to `chats/{session}.json`.
-        model: Grok model id (default `grok-4.6`).
+        model: Grok model id (default `grok-4.7`).
         system_prompt: Optional system instruction prepended to the conversation.
         agent_count: 4 or 16. Only valid with `grok-4.20-multi-agent` for multi-agent research.
         service_tier: `"default"` or `"priority"`. Priority is processed faster at a higher token price.
         guidelines: Moderation settings like `{"violence": "decline"}`. Categories are `nsfw`,
             `violence` and `profanity`. Doesn't work with multi-agent models.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the reply (default False).
 
     Returns:
@@ -56,6 +59,8 @@ async def chat(
         chat_params["service_tier"] = service_tier
     if guidelines:
         chat_params["guidelines"] = build_guidelines(guidelines)
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
     grok = client.chat.create(**chat_params)
     if system_prompt:
         grok.append(system(system_prompt))
@@ -180,24 +185,28 @@ async def generate_image(
     image_format: str = "url",
     aspect_ratio: Optional[str] = None,
     resolution: Optional[str] = None,
+    quality: Optional[str] = None,
     save: bool = False,
     show_usage: bool = False,
 ):
     """Generate new images or edit existing ones with Grok Imagine.
 
     Pass `image_paths` and/or `image_urls` to edit images or use them as
-    visual references. Multiple references are combined in a single call.
+    visual references. Up to 5 references are combined in a single call.
 
     Args:
         prompt: Image description, or the edit instruction when references are provided.
-        model: Image model (`grok-imagine-image` or `grok-imagine-image-pro`).
+        model: Image model: `grok-imagine-image` (default, $0.02/image) or
+            `grok-imagine-image-2.0` (higher quality, supports `quality`).
         image_paths: Local image files (JPG/PNG) used as edit sources or references.
         image_urls: Public image URLs used as edit sources or references.
         n: Number of images to generate (1–10).
         image_format: `"url"` (default) or `"base64"`. Base64 responses carry no URL,
             so they are always saved locally.
-        aspect_ratio: Aspect ratio like `"16:9"`, `"1:1"`, or `"9:16"`.
+        aspect_ratio: Aspect ratio like `"16:9"`, `"1:1"`, `"9:16"`, `"21:9"` or `"5:2"`.
         resolution: `"1k"` or `"2k"`.
+        quality: `"low"` or `"medium"`. Only for `grok-imagine-image-2.0`. When omitted the
+            API picks automatically (low for generation, medium for editing).
         save: Write each image to `images/` and report the local path instead of the
             remote URL. Remote URLs are temporary, so save anything you want to keep.
         show_usage: Append a token usage and cost footer to the result (default False).
@@ -226,6 +235,8 @@ async def generate_image(
         params["aspect_ratio"] = aspect_ratio
     if resolution:
         params["resolution"] = resolution
+    if quality:
+        params["quality"] = quality
 
     images = client.image.sample_batch(**params)
     client.close()
@@ -369,7 +380,7 @@ async def extend_video(
 async def chat_with_vision(
     prompt: str,
     session: Optional[str] = None,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     image_paths: Optional[List[str]] = None,
     image_urls: Optional[List[str]] = None,
     detail: str = "auto",
@@ -383,7 +394,7 @@ async def chat_with_vision(
     Args:
         prompt: Question or instruction about the image(s).
         session: Optional session name for persistent history in `chats/{session}.json`.
-        model: Vision-capable Grok model (default `grok-4.6`).
+        model: Vision-capable Grok model (default `grok-4.7`).
         image_paths: Local image file paths to analyze.
         image_urls: Public image URLs to analyze.
         detail: Image detail level. One of `"auto"`, `"low"`, or `"high"`.
@@ -432,7 +443,7 @@ async def chat_with_vision(
 @mcp.tool(annotations=READONLY)
 async def web_search(
     prompt: str,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     allowed_domains: Optional[List[str]] = None,
     excluded_domains: Optional[List[str]] = None,
     enable_image_understanding: bool = False,
@@ -448,7 +459,7 @@ async def web_search(
 
     Args:
         prompt: Search query or research question.
-        model: Grok model used to drive the agent (default `grok-4.6`).
+        model: Grok model used to drive the agent (default `grok-4.7`).
         allowed_domains: Restrict search to these domains (max 5, mutually exclusive with excluded).
         excluded_domains: Exclude these domains from search (max 5).
         enable_image_understanding: Let the agent analyze images it encounters.
@@ -504,7 +515,7 @@ async def web_search(
 @mcp.tool(annotations=READONLY)
 async def x_search(
     prompt: str,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     allowed_x_handles: Optional[List[str]] = None,
     excluded_x_handles: Optional[List[str]] = None,
     from_date: Optional[str] = None,
@@ -522,7 +533,7 @@ async def x_search(
 
     Args:
         prompt: Search query or question about X content.
-        model: Grok model driving the agent (default `grok-4.6`).
+        model: Grok model driving the agent (default `grok-4.7`).
         allowed_x_handles: Restrict search to these handles (max 10, mutually exclusive with excluded).
         excluded_x_handles: Exclude these handles (max 10).
         from_date: Inclusive start date as `DD-MM-YYYY`.
@@ -582,7 +593,7 @@ async def x_search(
 @mcp.tool()
 async def code_executor(
     prompt: str,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     max_turns: Optional[int] = None,
     show_usage: bool = False,
 ):
@@ -593,7 +604,7 @@ async def code_executor(
 
     Args:
         prompt: Task or question requiring computation.
-        model: Grok model driving the agent (default `grok-4.6`).
+        model: Grok model driving the agent (default `grok-4.7`).
         max_turns: Cap the number of reasoning/execution turns.
         show_usage: Append a token usage and cost footer to the answer (default False).
 
@@ -625,7 +636,7 @@ async def code_executor(
 async def grok_agent(
     prompt: str,
     session: Optional[str] = None,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     file_ids: Optional[List[str]] = None,
     image_urls: Optional[List[str]] = None,
     image_paths: Optional[List[str]] = None,
@@ -649,6 +660,7 @@ async def grok_agent(
     agent_count: Optional[int] = None,
     service_tier: Optional[str] = None,
     guidelines: Optional[Dict[str, str]] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """All-in-one Grok agent combining files, vision, web/X search, code execution, and image generation.
@@ -660,7 +672,7 @@ async def grok_agent(
     Args:
         prompt: Task or question for the agent.
         session: Optional session name for persistent history in `chats/{session}.json`.
-        model: Grok model driving the agent (default `grok-4.6`).
+        model: Grok model driving the agent (default `grok-4.7`).
         file_ids: IDs of previously uploaded files to attach as context.
         image_urls: Public image URLs to attach.
         image_paths: Local image files to attach (sent as base64 data URIs).
@@ -687,6 +699,8 @@ async def grok_agent(
         service_tier: `"default"` or `"priority"`. Priority is processed faster at a higher token price.
         guidelines: Moderation settings like `{"violence": "decline"}`. Categories are `nsfw`,
             `violence` and `profanity`. Doesn't work with multi-agent models.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the answer (default False).
 
     Returns:
@@ -739,6 +753,8 @@ async def grok_agent(
         chat_params["service_tier"] = service_tier
     if guidelines:
         chat_params["guidelines"] = build_guidelines(guidelines)
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
 
     chat = client.chat.create(**chat_params)
 
@@ -796,9 +812,10 @@ async def grok_agent(
 @mcp.tool()
 async def stateful_chat(
     prompt: str,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     response_id: Optional[str] = None,
     system_prompt: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Continue a server-side stored conversation using xAI's deferred/stateful chat.
@@ -808,9 +825,11 @@ async def stateful_chat(
 
     Args:
         prompt: User message to append.
-        model: Grok model id (default `grok-4.6`).
+        model: Grok model id (default `grok-4.7`).
         response_id: ID of the previous response to continue from (omit to start fresh).
         system_prompt: Optional system instruction. Applied only on the first turn.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the reply (default False).
 
     Returns:
@@ -821,6 +840,8 @@ async def stateful_chat(
     chat_params = {"model": model, "store_messages": True}
     if response_id:
         chat_params["previous_response_id"] = response_id
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
     
     chat = client.chat.create(**chat_params)
     if system_prompt and not response_id:
@@ -999,7 +1020,7 @@ async def chat_with_files(
     prompt: str,
     file_ids: List[str],
     session: Optional[str] = None,
-    model: str = "grok-4.6",
+    model: str = "grok-4.7",
     system_prompt: Optional[str] = None,
     show_usage: bool = False,
 ):
@@ -1012,7 +1033,7 @@ async def chat_with_files(
         prompt: Question or instruction about the attached files.
         file_ids: IDs of files previously returned by `upload_file`.
         session: Optional session name for persistent history in `chats/{session}.json`.
-        model: Grok model id (default `grok-4.6`).
+        model: Grok model id (default `grok-4.7`).
         system_prompt: Optional system instruction prepended to the conversation.
         show_usage: Append a token usage and cost footer to the reply (default False).
 
