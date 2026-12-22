@@ -1,6 +1,6 @@
-from .server import main, mcp
+__version__ = "1.1.0"
 
-__version__ = "1.0.0"
+from .server import main, mcp
 
 
 __all__ = [

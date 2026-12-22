@@ -2,14 +2,25 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime
 from itertools import groupby
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import ToolAnnotations
 from xai_sdk import AsyncClient
 from xai_sdk.chat import user, system
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
+from . import __version__
 from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY, save_file, voice_request
 
-mcp = FastMCP(name="Grok MCP Server", instructions="Show output URLs as clickable links.")
+
+class GrokServer(MCPServer):
+    async def call_tool(self, name, arguments, context=None):
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError as error:
+            raise ToolError(f"{error}: {error.__cause__}") from error
+
+
+mcp = GrokServer(name="Grok MCP Server", version=__version__, instructions="Show output URLs as clickable links.")
 READONLY = ToolAnnotations(readOnlyHint=True)
 
 # Note: Tools return strings not dicts because if you return a dict it shows up as hard to read raw JSON (lines all side by side for result text output) in the Claude UI and Claude Code.
