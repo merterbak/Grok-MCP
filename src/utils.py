@@ -18,7 +18,6 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 
 XAI_API_KEY = os.getenv("XAI_API_KEY", "")
 VIDEO_WAIT = 40
-# xai-sdk refuses requests over 20 MiB
 MAX_ATTACHMENTS = 19_000_000
 LARGE_REPLY = [("grpc.max_receive_message_length", -1)]
 
@@ -95,6 +94,10 @@ def save_history(session: str, history: list):
 def attach(item: dict):
     source = item["source"]
     if item["type"] == "file":
+        if source.startswith("http"):
+            return file(url=source)
+        if Path(source).is_absolute():
+            return file(data=Path(source).read_bytes(), filename=Path(source).name)
         return file(source)
     if not source.startswith(("http", "data:")):
         ext = Path(source).suffix.lower().replace('.', '')
@@ -103,10 +106,6 @@ def attach(item: dict):
 
 
 def load_messages(history: list, system_prompt: str, sent: set, lost: set, room: int):
-    """Rebuild earlier turns, attaching each file and image once, newest first.
-
-    Whatever can't be attached is named in the text, otherwise Grok makes up its content.
-    """
     sent = set(sent)
     messages = []
     for turn in reversed(history):
@@ -153,7 +152,7 @@ async def sample_with_history(client, prompt: str, session: str = None, system_p
             reason = error.details() or ""
             left = old - lost
             gone = {source for source in left if source in reason}
-            if not gone and "invalid_image" in reason:
+            if not gone and ("invalid_image" in reason or "File URL" in reason):
                 gone = {source for source in left if source.startswith("http")} or left
             if not gone:
                 raise
@@ -267,3 +266,11 @@ async def finish_video(client, request_id: str, title: str, save: bool, show_usa
         except (httpx.HTTPError, OSError) as error:
             result += f"\n**Not saved:** {type(error).__name__}: {error}\n\n"
     return result + (usage_footer(video) if show_usage else "")
+
+
+async def voice_request(path: str, **kwargs):
+    async with httpx.AsyncClient(timeout=600) as http:
+        response = await http.post(f"https://api.grok.com/v1/{path}", headers={"Authorization": f"Bearer {XAI_API_KEY}"}, **kwargs)
+    if response.is_error:
+        raise RuntimeError(f"{response.status_code}: {response.text}")
+    return response

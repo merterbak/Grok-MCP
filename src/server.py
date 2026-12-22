@@ -1,12 +1,13 @@
 from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime
+from itertools import groupby
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from xai_sdk import AsyncClient
 from xai_sdk.chat import user, system
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
-from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY
+from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY, save_file, voice_request
 
 mcp = FastMCP(name="Grok MCP Server", instructions="Show output URLs as clickable links.")
 READONLY = ToolAnnotations(readOnlyHint=True)
@@ -391,6 +392,81 @@ async def get_video(request_id: str, save: bool = False, show_usage: bool = Fals
     result = await finish_video(client, request_id, "Video", save, show_usage)
     await client.close()
     return result
+
+
+@mcp.tool()
+async def text_to_speech(
+    text: str,
+    voice: str = "eve",
+    language: str = "auto",
+    speed: float = 1.0,
+):
+    """Read a text aloud with a Grok voice and save it as an MP3 under `audio/`.
+
+    Costs $15 per 1M characters, so 1,000 characters are about 1.5 cents.
+
+    Args:
+        text: Text to speak, up to 60,000 characters. Split texts over 10,000 into several
+            calls, because some clients stop waiting after a minute. Tags like `[pause]`,
+            `[laugh]` or `<whisper>...</whisper>` change the delivery.
+        voice: Voice id (default `eve`). Female voices include `eve`, `ara`, `iris` and `luna`,
+            male voices `rex`, `leo`, `sal` and `orion`. Every voice speaks every language.
+        language: Language code like `"en"` or `"tr"`, or `"auto"` (default) to detect it.
+        speed: Speech speed from 0.7 to 1.5 (default 1.0).
+
+    Returns:
+        Markdown block with the path of the saved MP3.
+    """
+    params = {"text": text, "voice_id": voice, "language": language, "speed": speed}
+    response = await voice_request("tts", json=params)
+    path = save_file(response.content, "speech.mp3", "audio")
+    return f"## Generated Speech\n\n\n**Saved to:** `{path}`\n\n"
+
+
+@mcp.tool(annotations=READONLY)
+async def speech_to_text(
+    audio_path: Optional[str] = None,
+    audio_url: Optional[str] = None,
+    language: Optional[str] = None,
+    diarize: bool = False,
+    keyterms: Optional[List[str]] = None,
+):
+    """Transcribe an audio or video file with Grok.
+
+    Takes a local file or a public URL, up to 500 MB. MP3, WAV, M4A, OGG, FLAC, MP4, MOV,
+    WebM and similar formats work. Costs $0.10 per hour of audio.
+
+    Args:
+        audio_path: Local audio or video file to transcribe.
+        audio_url: Public URL of the file, instead of `audio_path`.
+        language: Language code like `"en"` or `"tr"`. Detected automatically when omitted.
+        diarize: Split the transcript by speaker (default False).
+        keyterms: Names and special terms in the recording, to get them spelled right.
+
+    Returns:
+        Markdown block with the transcript, detected language and duration, or a placeholder
+        when nobody speaks.
+    """
+    if not audio_path and not audio_url:
+        raise ValueError("Pass audio_path or audio_url")
+
+    params = build_params(language=language, diarize=diarize, keyterm=keyterms)
+    if audio_path:
+        with open(audio_path, "rb") as audio:
+            response = await voice_request("stt", data=params, files={"file": audio})
+    else:
+        response = await voice_request("stt", data=params, files={"url": (None, audio_url)})
+    result = response.json()
+
+    text = result["text"]
+    if diarize:
+        lines = []
+        for speaker, words in groupby(result.get("words", []), key=lambda word: word["speaker"]):
+            lines.append(f"**Speaker {speaker + 1}:** " + " ".join(word["text"] for word in words))
+        text = "\n\n".join(lines)
+    if not text:
+        return "No speech found."
+    return f"## Transcript\n\n\n{text}\n\n\n**Language:** {result['language']}\n\n\n**Duration:** {result['duration']}s\n\n"
 
 
 @mcp.tool()
@@ -1036,21 +1112,27 @@ async def delete_file(file_id: str):
 @mcp.tool()
 async def chat_with_files(
     prompt: str,
-    file_ids: List[str],
+    file_ids: Optional[List[str]] = None,
+    file_paths: Optional[List[str]] = None,
+    file_urls: Optional[List[str]] = None,
     session: Optional[str] = None,
     model: str = "grok-4.7",
     system_prompt: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
-    """Chat with Grok using one or more previously uploaded files as context.
+    """Chat with Grok using one or more files as context.
 
-    Attaches the given `file_ids` to the user turn so Grok can read/quote their
-    contents. Optional `session` persists local chat history across calls.
+    Accepts local paths, public URLs and uploaded file IDs in the same call. Paths and
+    URLs need no `upload_file` first and leave no file in the xAI account. Optional
+    `session` persists local chat history across calls.
 
     Args:
         prompt: Question or instruction about the attached files.
         file_ids: IDs of files previously returned by `upload_file`.
+        file_paths: Local files to attach, about 19 MB in total per call. Use `upload_file`
+            for bigger ones.
+        file_urls: Public file URLs to attach.
         session: Optional session name for persistent history in `chats/{session}.json`.
             Later turns see the files again, also in `chat` with the same session.
         model: Grok model id (default `grok-4.7`).
@@ -1064,7 +1146,17 @@ async def chat_with_files(
         Assistant reply, followed by a `**Sources:**` list when the model cites URLs.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
-    attachments = [{"type": "file", "source": fid} for fid in file_ids]
+    attachments = []
+    if file_ids:
+        for fid in file_ids:
+            attachments.append({"type": "file", "source": fid})
+    if file_paths:
+        for path in file_paths:
+            attachments.append({"type": "file", "source": str(Path(path).resolve())})
+    if file_urls:
+        for url in file_urls:
+            attachments.append({"type": "file", "source": url})
+
     chat_params = {"model": model}
     if reasoning_effort:
         chat_params["reasoning_effort"] = reasoning_effort

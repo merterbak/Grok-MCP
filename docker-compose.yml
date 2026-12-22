@@ -12,6 +12,7 @@ services:
       - ./chats:/app/chats
       - ./images:/app/images
       - ./videos:/app/videos
+      - ./audio:/app/audio
     stdin_open: true
     tty: true
     restart: unless-stopped

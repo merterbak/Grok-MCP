@@ -11,6 +11,7 @@ MCP server for xAI’s Grok API with Web/X search, vision, image/video generatio
 - **Multiple Grok Models**: Access to latest models such as grok-4.7, grok-4.6, grok-4.5 and more
 - **Image and Video Generation**: Create images and videos using Grok Imagine
 - **Vision Capabilities**: Analyze images with Grok's vision models
+- **Voice**: Turn text into speech and transcribe audio or video files
 - **Files API**: Upload, manage, and chat with documents 
 - **Stateful Conversations**: Maintain conversation context as id across multiple requests
 - **Local Chat History**: Option to save persistent client side chat history as JSON files in chats/. Later turns also see the files and images from earlier ones
@@ -140,7 +141,7 @@ Note: For using images and files, you must provide paths to chat. See [Filesyste
 - `chat` — standard chat completion with optional persistent history, multi-agent support,
   a per request `service_tier` and `guidelines`.
 - `chat_with_vision` — analyze local or remote images with a Grok vision model.
-- `chat_with_files` — chat grounded on previously uploaded documents.
+- `chat_with_files` — chat grounded on local files, public URLs or previously uploaded documents.
 - `stateful_chat` — continue a server-side stored conversation via `response_id`.
 - `retrieve_stateful_response` — fetch a stored response by ID.
 - `delete_stateful_response` — delete a stored response by ID.
@@ -161,6 +162,11 @@ Note: For using images and files, you must provide paths to chat. See [Filesyste
   video to `videos/`, the URL stops working after 24 hours.
 - `extend_video` — extend an existing generated video with a follow-up prompt.
 - `get_video` — get a video that wasn't ready when `generate_video` or `extend_video` returned.
+
+### Voice
+- `text_to_speech` — read a text aloud with a Grok voice. The MP3 is written to `audio/`.
+- `speech_to_text` — transcribe a local audio or video file or a public URL. Pass `diarize=true` to
+  split the transcript by speaker.
 
 ### Files
 - `upload_file` — upload a local document.
