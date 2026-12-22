@@ -13,7 +13,7 @@ MCP server for xAI’s Grok API with Web/X search, vision, image/video generatio
 - **Vision Capabilities**: Analyze images with Grok's vision models
 - **Files API**: Upload, manage, and chat with documents 
 - **Stateful Conversations**: Maintain conversation context as id across multiple requests
-- **Local Chat History**: Option to save persistent client side chat history as JSON files in chats/
+- **Local Chat History**: Option to save persistent client side chat history as JSON files in chats/. Later turns also see the files and images from earlier ones
 
 ## Prerequisites
 
@@ -148,15 +148,19 @@ Note: For using images and files, you must provide paths to chat. See [Filesyste
 ### Agentic tools
 - `web_search` — autonomous web research with domain filters and citations.
 - `x_search` — autonomous search over X (Twitter) posts, with handle and date filters.
-- `code_executor` — solve tasks by running Python in a sandbox.
+- `code_executor` — solve tasks by running Python in a sandbox. Charts and other files it makes are
+  written to `images/`.
 - `grok_agent` — unified agent that mixes files, images, web search, X search, code execution,
   and server-side image generation. Generated images are written to `images/`.
 
 ### Image and video
 - `generate_image` — create or edit images with Grok Imagine (multi-reference editing supported).
   Pass `save=true` to write the results to `images/` instead of returning temporary URLs.
-- `generate_video` — text-to-video, image-to-video, or video editing with Grok Imagine.
+- `generate_video` — text-to-video, image-to-video, or video editing with Grok Imagine. For simple
+  videos `grok-imagine-video-1.5-lite` is the cheapest model. Pass `save=true` to also write the
+  video to `videos/`, the URL stops working after 24 hours.
 - `extend_video` — extend an existing generated video with a follow-up prompt.
+- `get_video` — get a video that wasn't ready when `generate_video` or `extend_video` returned.
 
 ### Files
 - `upload_file` — upload a local document.

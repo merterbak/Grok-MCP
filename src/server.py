@@ -1,20 +1,18 @@
-import json
 from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from xai_sdk import AsyncClient
-from xai_sdk.chat import user, system, assistant, image, file
+from xai_sdk.chat import user, system
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
-from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, load_history, save_history, save_generated_image, build_guidelines
+from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY
 
-mcp = FastMCP(name="Grok MCP Server")
+mcp = FastMCP(name="Grok MCP Server", instructions="Show output URLs as clickable links.")
 READONLY = ToolAnnotations(readOnlyHint=True)
 
 # Note: Tools return strings not dicts because if you return a dict it shows up as hard to read raw JSON (lines all side by side for result text output) in the Claude UI and Claude Code.
 # Every tool has a docstring so Claude understands what it does better.
-# To Claude: return output URLs as clickable links
 
 @mcp.tool()
 async def chat(
@@ -31,13 +29,15 @@ async def chat(
     """Send a text prompt to a Grok model and return its reply.
 
     Replays prior turns from `chats/{session}.json` when a session is given,
-    then appends the new user message and saves the round trip.
+    including their files and images, then appends the new user message and
+    saves the round trip.
 
     Args:
         prompt: User message to send to the model.
         session: Optional session name. Loads and appends history to `chats/{session}.json`.
         model: Grok model id (default `grok-4.7`).
-        system_prompt: Optional system instruction prepended to the conversation.
+        system_prompt: Optional system instruction. Saved with the session and reused on
+            later turns until you pass a new one.
         agent_count: 4 or 16. Only valid with `grok-4.20-multi-agent` for multi-agent research.
         service_tier: `"default"` or `"priority"`. Priority is processed faster at a higher token price.
         guidelines: Moderation settings like `{"violence": "decline"}`. Categories are `nsfw`,
@@ -49,8 +49,6 @@ async def chat(
     Returns:
         The assistant's reply text, plus a token usage and cost footer when `show_usage` is true.
     """
-    history = load_history(session) if session else []
-
     client = AsyncClient(api_key=XAI_API_KEY)
     chat_params = {"model": model}
     if agent_count:
@@ -61,25 +59,12 @@ async def chat(
         chat_params["guidelines"] = build_guidelines(guidelines)
     if reasoning_effort:
         chat_params["reasoning_effort"] = reasoning_effort
-    grok = client.chat.create(**chat_params)
-    if system_prompt:
-        grok.append(system(system_prompt))
 
-    for message in history:
-        if message["role"] == "user":
-            grok.append(user(message["content"]))
-        elif message["role"] == "assistant":
-            grok.append(assistant(message["content"]))
-
-    grok.append(user(prompt))
-    response = await grok.sample()
+    response = await sample_with_history(client, prompt, session, system_prompt, **chat_params)
     await client.close()
 
     if session:
-        history = load_history(session)
-        history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        save_history(session, history)
+        save_turn(session, prompt, response.content, system_prompt)
 
     footer = usage_footer(response) if show_usage else ""
     return response.content + footer
@@ -99,7 +84,7 @@ async def list_chat_sessions():
         return "No chat sessions found."
     result = ["**Chat Sessions:**\n"]
     for s in sessions:
-        history = json.loads(s.read_text())
+        history = read_history(s)
         turns = len(history) // 2
         last = history[-1]["time"] if history else "empty"
         result.append(f"- `{s.stem}` — {turns} turn(s), last: {last}")
@@ -114,7 +99,7 @@ async def get_chat_history(session: str = "default"):
         session: Session name to load from `chats/{session}.json` (default `default`).
 
     Returns:
-        Formatted transcript with timestamps and roles, or a not-found message.
+        Formatted transcript with timestamps, roles and attachments, or a not-found message.
     """
     history = load_history(session)
     if not history:
@@ -123,7 +108,8 @@ async def get_chat_history(session: str = "default"):
     for message in history:
         role = message["role"].capitalize()
         time = message["time"]
-        result.append(f"**[{time}] {role}:** {message['content']}\n")
+        attached = "".join(f"\n- Attached: `{item['source'][:200]}`" for item in message.get("attachments", []))
+        result.append(f"**[{time}] {role}:** {message['content']}{attached}\n")
     return "\n".join(result)
 
 
@@ -153,6 +139,7 @@ async def list_models():
     Returns:
         Markdown sections for language models (input/output $/M tokens) and
         image generation models ($/image), each with the model's release date.
+        The real image price also depends on quality and resolution.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
     models_info = []
@@ -198,13 +185,13 @@ async def generate_image(
     Args:
         prompt: Image description, or the edit instruction when references are provided.
         model: Image model: `grok-imagine-image` (default, $0.02/image) or
-            `grok-imagine-image-2.0` (higher quality, supports `quality`).
+            `grok-imagine-image-2.0` (higher quality, from $0.04/image, supports `quality`).
         image_paths: Local image files (JPG/PNG) used as edit sources or references.
         image_urls: Public image URLs used as edit sources or references.
         n: Number of images to generate (1–10).
         image_format: `"url"` (default) or `"base64"`. Base64 responses carry no URL,
             so they are always saved locally.
-        aspect_ratio: Aspect ratio like `"16:9"`, `"1:1"`, `"9:16"`, `"21:9"` or `"5:2"`.
+        aspect_ratio: Aspect ratio like `"16:9"`, `"1:1"`, or `"9:16"`.
         resolution: `"1k"` or `"2k"`.
         quality: `"low"` or `"medium"`. Only for `grok-imagine-image-2.0`. When omitted the
             API picks automatically (low for generation, medium for editing).
@@ -246,12 +233,14 @@ async def generate_image(
 
     result = ["## Generated Image(s)\n\n"]
     for i, img in enumerate(images, 1):
-        if save_locally:
+        if not img.respect_moderation:
+            result.append(f"\n**Image {i}:** blocked by moderation\n\n")
+        elif save_locally:
             path = save_generated_image(await img.image, "image/jpeg", i)
             result.append(f"\n**Image {i}:** `{path}`\n\n")
         else:
             result.append(f"\n**Image {i}:** {img.url}\n\n")
-    footer = usage_footer(*images) if show_usage else ""
+    footer = usage_footer(*images[:1]) if show_usage else ""
     return "\n".join(result) + footer
 
 
@@ -268,31 +257,36 @@ async def generate_video(
     duration: Optional[int] = None,
     aspect_ratio: Optional[str] = None,
     resolution: Optional[str] = None,
+    save: bool = False,
     show_usage: bool = False,
 ):
     """Generate or edit videos with Grok Imagine.
 
     Text-to-video by default. Provide an image to animate (image-to-video), or
     a source video to edit. Only one mode per call. Reference images can be
-    added to guide style and subjects. Generation polls synchronously (xAI's
-    default timeout is 10 minutes).
+    added to guide style and subjects. If the video takes longer than about
+    40 seconds, the reply is a request ID for `get_video` instead.
 
     Args:
         prompt: Video description, or the edit instruction for video editing.
-        model: Video model (default `grok-imagine-video`).
+        model: Video model: `grok-imagine-video` (default, $0.05/s, the only one that edits videos),
+            `grok-imagine-video-1.5-lite` (cheapest, from $0.02/s, no reference images) or
+            `grok-imagine-video-1.5` (best quality, from $0.08/s).
         image_path: Local image to use as the starting frame.
         image_url: Public image URL to use as the starting frame.
-        video_path: Local video to edit (max 20 MB, .mp4, ≤ 8.7s).
+        video_path: Local video to edit (.mp4, ≤ 8.7s). Local files can total about 15 MB per call.
         video_url: Public video URL to edit (.mp4, ≤ 8.7s).
         reference_image_paths: Local images used as style/subject references.
         reference_image_urls: Public image URLs used as style/subject references.
         duration: Video length in seconds (1–15, ignored when editing).
         aspect_ratio: Aspect ratio like `"16:9"` or `"9:16"` (ignored when editing).
-        resolution: `"480p"` or `"720p"` (ignored when editing).
+        resolution: `"480p"`, `"720p"` or `"1080p"` (ignored when editing). 1080p needs a 1.5 model.
+        save: Also write the video to `videos/`. The URL stops working after 24 hours.
         show_usage: Append a token usage and cost footer to the result (default False).
 
     Returns:
-        Markdown block with the generated video URL and actual duration.
+        Markdown block with the generated video URL and actual duration, or a request ID
+        when the video isn't ready yet.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
 
@@ -333,11 +327,10 @@ async def generate_video(
     if resolution:
         params["resolution"] = resolution
 
-    response = await client.video.generate(**params)
+    started = await client.video.start(**params)
+    result = await finish_video(client, started.request_id, "Generated Video", save, show_usage)
     await client.close()
-
-    footer = usage_footer(response) if show_usage else ""
-    return f"## Generated Video\n\n\n**URL:** {response.url}\n\n\n**Duration:** {response.duration}s\n\n" + footer
+    return result
 
 
 @mcp.tool()
@@ -346,23 +339,27 @@ async def extend_video(
     video_url: str,
     model: str = "grok-imagine-video",
     duration: Optional[int] = None,
+    save: bool = False,
     show_usage: bool = False,
 ):
     """Extend an existing video with a follow-up prompt.
 
     Continues the source video seamlessly from its last frame. `duration` sets
     the length of the extension only, not the total output. For example, a
-    10 second input plus `duration=5` yields a 15 second final video.
+    10 second input plus `duration=5` yields a 15 second final video. If it takes
+    longer than about 40 seconds, the reply is a request ID for `get_video` instead.
 
     Args:
         prompt: What should happen in the extended segment.
         video_url: Public URL of the source video (.mp4, 2–15 s).
-        model: Video model (default `grok-imagine-video`).
+        model: Video model (default `grok-imagine-video`, the only one that extends videos).
         duration: Length of the extension in seconds (2–10, default 6).
+        save: Also write the video to `videos/`. The URL stops working after 24 hours.
         show_usage: Append a token usage and cost footer to the result (default False).
 
     Returns:
-        Markdown block with the extended video URL and total duration.
+        Markdown block with the extended video URL and total duration, or a request ID
+        when the video isn't ready yet.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
 
@@ -370,11 +367,30 @@ async def extend_video(
     if duration:
         params["duration"] = duration
 
-    response = await client.video.extend(**params)
+    started = await client.video.extend_start(**params)
+    result = await finish_video(client, started.request_id, "Extended Video", save, show_usage)
     await client.close()
+    return result
 
-    footer = usage_footer(response) if show_usage else ""
-    return f"## Extended Video\n\n\n**URL:** {response.url}\n\n\n**Duration:** {response.duration}s\n\n" + footer
+
+@mcp.tool()
+async def get_video(request_id: str, save: bool = False, show_usage: bool = False):
+    """Get a video that wasn't ready when `generate_video` or `extend_video` returned.
+
+    Waits up to about 40 seconds. If the video still isn't ready, call this again.
+
+    Args:
+        request_id: ID returned by `generate_video` or `extend_video`.
+        save: Also write the video to `videos/`. The URL stops working after 24 hours.
+        show_usage: Append a token usage and cost footer to the result (default False).
+
+    Returns:
+        Markdown block with the video URL and duration, or a note that it isn't ready yet.
+    """
+    client = AsyncClient(api_key=XAI_API_KEY)
+    result = await finish_video(client, request_id, "Video", save, show_usage)
+    await client.close()
+    return result
 
 
 @mcp.tool()
@@ -385,59 +401,51 @@ async def chat_with_vision(
     image_paths: Optional[List[str]] = None,
     image_urls: Optional[List[str]] = None,
     detail: str = "auto",
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Analyze one or more images with a Grok vision model.
 
     Accepts local image paths and/or public URLs in the same call. Local images
-    are sent as base64 data URIs (JPG/JPEG/PNG only, max 20 MiB each).
+    are sent as base64 data URIs (JPG, PNG or WebP, about 15 MB in total per call).
 
     Args:
         prompt: Question or instruction about the image(s).
         session: Optional session name for persistent history in `chats/{session}.json`.
+            Later turns see the images again, also in `chat` with the same session.
         model: Vision-capable Grok model (default `grok-4.7`).
         image_paths: Local image file paths to analyze.
         image_urls: Public image URLs to analyze.
         detail: Image detail level. One of `"auto"`, `"low"`, or `"high"`.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the reply (default False).
 
     Returns:
         The model's textual answer about the image(s).
     """
-    history = load_history(session) if session else []
-
     client = AsyncClient(api_key=XAI_API_KEY)
-    chat = client.chat.create(model=model, store_messages=False)
-
-    for message in history:
-        if message["role"] == "user":
-            chat.append(user(message["content"]))
-        elif message["role"] == "assistant":
-            chat.append(assistant(message["content"]))
-
-    user_content = []
+    attachments = []
     if image_paths:
         for path in image_paths:
             ext = Path(path).suffix.lower().replace('.', '')
-            if ext not in ["jpg", "jpeg", "png"]:
+            if ext not in ["jpg", "jpeg", "png", "webp"]:
                 raise ValueError(f"Unsupported image type: {ext}")
-            base64_img = encode_image_to_base64(path)
-            user_content.append(image(image_url=f"data:image/{ext};base64,{base64_img}", detail=detail))
+            attachments.append({"type": "image", "source": str(Path(path).resolve()), "detail": detail})
 
     if image_urls:
         for url in image_urls:
-            user_content.append(image(image_url=url, detail=detail))
+            attachments.append({"type": "image", "source": url, "detail": detail})
 
-    user_content.append(prompt)
-    chat.append(user(*user_content))
-    response = await chat.sample()
+    chat_params = {"model": model, "store_messages": False}
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
+
+    response = await sample_with_history(client, prompt, session, attachments=attachments, **chat_params)
     await client.close()
 
     if session:
-        history = load_history(session)
-        history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        save_history(session, history)
+        save_turn(session, prompt, response.content, attachments=attachments)
 
     footer = usage_footer(response) if show_usage else ""
     return response.content + footer
@@ -452,6 +460,7 @@ async def web_search(
     enable_image_search: bool = False,
     include_inline_citations: bool = False,
     max_turns: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Answer a query using agentic real-time web search.
@@ -468,6 +477,8 @@ async def web_search(
         enable_image_search: Let the agent search for and return image results.
         include_inline_citations: Embed `[1]`-style citation markers into the answer text.
         max_turns: Cap the agent's reasoning/tool turns.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the answer (default False).
 
     Returns:
@@ -498,6 +509,8 @@ async def web_search(
         chat_params["include"] = include_options
     if max_turns:
         chat_params["max_turns"] = max_turns
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
@@ -526,6 +539,7 @@ async def x_search(
     enable_video_understanding: bool = False,
     include_inline_citations: bool = False,
     max_turns: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Answer a query using agentic search over X (Twitter).
@@ -536,14 +550,16 @@ async def x_search(
     Args:
         prompt: Search query or question about X content.
         model: Grok model driving the agent (default `grok-4.7`).
-        allowed_x_handles: Restrict search to these handles (max 10, mutually exclusive with excluded).
-        excluded_x_handles: Exclude these handles (max 10).
+        allowed_x_handles: Restrict search to these handles (max 20, mutually exclusive with excluded).
+        excluded_x_handles: Exclude these handles (max 20).
         from_date: Inclusive start date as `DD-MM-YYYY`.
         to_date: Inclusive end date as `DD-MM-YYYY`.
         enable_image_understanding: Let the agent analyze images in posts.
         enable_video_understanding: Let the agent analyze videos in posts (X Search only).
         include_inline_citations: Embed `[1]`-style citation markers into the answer.
         max_turns: Cap the agent's reasoning/tool turns.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the answer (default False).
 
     Returns:
@@ -551,10 +567,10 @@ async def x_search(
     """
     if allowed_x_handles and excluded_x_handles:
         raise ValueError("Cannot specify both allowed_x_handles and excluded_x_handles")
-    if allowed_x_handles and len(allowed_x_handles) > 10:
-        raise ValueError("allowed_x_handles max 10")
-    if excluded_x_handles and len(excluded_x_handles) > 10:
-        raise ValueError("excluded_x_handles max 10")
+    if allowed_x_handles and len(allowed_x_handles) > 20:
+        raise ValueError("allowed_x_handles max 20")
+    if excluded_x_handles and len(excluded_x_handles) > 20:
+        raise ValueError("excluded_x_handles max 20")
     
     client = AsyncClient(api_key=XAI_API_KEY)
     
@@ -576,6 +592,8 @@ async def x_search(
         chat_params["include"] = include_options
     if max_turns:
         chat_params["max_turns"] = max_turns
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
@@ -597,6 +615,7 @@ async def code_executor(
     prompt: str,
     model: str = "grok-4.7",
     max_turns: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Solve a task by letting Grok run Python in a stateful sandbox.
@@ -608,16 +627,22 @@ async def code_executor(
         prompt: Task or question requiring computation.
         model: Grok model driving the agent (default `grok-4.7`).
         max_turns: Cap the number of reasoning/execution turns.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the answer (default False).
 
     Returns:
-        Markdown with the final answer followed by each code execution block's stdout.
+        Markdown with the final answer, then what each code run printed, then the paths of
+        the files the code made, saved under `images/`. Common types like PNG, CSV, XLSX and
+        PDF come back, SVG doesn't.
     """
-    client = AsyncClient(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY, channel_options=LARGE_REPLY)
     
     chat_params = {"model": model, "tools": [code_execution()], "include": ["code_execution_call_output"]}
     if max_turns:
         chat_params["max_turns"] = max_turns
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
@@ -625,11 +650,7 @@ async def code_executor(
     
     await client.close()
 
-    result = [response.content]
-    if response.tool_outputs:
-        result.append("\n\n**Code Output(s):**")
-        for output in response.tool_outputs:
-            result.append(f"```\n{output.message.content}\n```")
+    result = [response.content] + code_output(response)
     footer = usage_footer(response) if show_usage else ""
     return "\n".join(result) + footer
 
@@ -674,6 +695,7 @@ async def grok_agent(
     Args:
         prompt: Task or question for the agent.
         session: Optional session name for persistent history in `chats/{session}.json`.
+            Later turns see the files and images again, including generated ones.
         model: Grok model driving the agent (default `grok-4.7`).
         file_ids: IDs of previously uploaded files to attach as context.
         image_urls: Public image URLs to attach.
@@ -687,15 +709,16 @@ async def grok_agent(
             and edit), `"generate"` (text-to-image only), or `"edit"` (editing only).
         allowed_domains: Web search allow-list (max 5, mutually exclusive with excluded).
         excluded_domains: Web search deny-list (max 5).
-        allowed_x_handles: X search handle allow-list (max 10, mutually exclusive with excluded).
-        excluded_x_handles: X search handle deny-list (max 10).
+        allowed_x_handles: X search handle allow-list (max 20, mutually exclusive with excluded).
+        excluded_x_handles: X search handle deny-list (max 20).
         from_date: X search inclusive start date as `DD-MM-YYYY`.
         to_date: X search inclusive end date as `DD-MM-YYYY`.
         enable_image_understanding: Let search tools analyze images they encounter.
         enable_video_understanding: Let X search analyze videos in posts.
         enable_image_search: Let web search find and return image results.
         include_inline_citations: Embed `[1]`-style citation markers into the answer.
-        system_prompt: Optional system instruction prepended to the conversation.
+        system_prompt: Optional system instruction. Saved with the session and reused on
+            later turns until you pass a new one.
         max_turns: Cap the agent's reasoning/tool turns.
         agent_count: 4 or 16. Only valid with `grok-4.20-multi-agent`.
         service_tier: `"default"` or `"priority"`. Priority is processed faster at a higher token price.
@@ -706,12 +729,12 @@ async def grok_agent(
         show_usage: Append a token usage and cost footer to the answer (default False).
 
     Returns:
-        Markdown with the answer body, then a `**Generated Images:**` list of saved file paths
-        when the agent produced images, then a `**Sources:**` list when citations exist.
+        Markdown with the answer body, then `**Code Output(s):**` blocks when the agent ran code
+        and a `**Files:**` list of the files that code made, saved under `images/`, then a
+        `**Generated Images:**` list of saved file paths when the agent produced images, then a
+        `**Sources:**` list when citations exist.
     """
-    history = load_history(session) if session else []
-
-    client = AsyncClient(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY, channel_options=LARGE_REPLY)
 
     tools = []
     if use_web_search:
@@ -758,51 +781,36 @@ async def grok_agent(
     if reasoning_effort:
         chat_params["reasoning_effort"] = reasoning_effort
 
-    chat = client.chat.create(**chat_params)
-
-    if system_prompt:
-        chat.append(system(system_prompt))
-
-    for message in history:
-        if message["role"] == "user":
-            chat.append(user(message["content"]))
-        elif message["role"] == "assistant":
-            chat.append(assistant(message["content"]))
-
-    content_items = []
+    attachments = []
     
     if file_ids:
         for fid in file_ids:
-            content_items.append(file(fid))
+            attachments.append({"type": "file", "source": fid})
     
     if image_urls:
         for url in image_urls:
-            content_items.append(image(image_url=url))
+            attachments.append({"type": "image", "source": url})
     
     if image_paths:
         for path in image_paths:
-            ext = Path(path).suffix.lower().replace('.', '')
-            base64_img = encode_image_to_base64(path)
-            content_items.append(image(image_url=f"data:image/{ext};base64,{base64_img}"))
+            attachments.append({"type": "image", "source": str(Path(path).resolve())})
     
-    content_items.append(prompt)
-    chat.append(user(*content_items))
-    response = await chat.sample()
+    response = await sample_with_history(client, prompt, session, system_prompt, attachments, **chat_params)
     await client.close()
 
-    if session:
-        history = load_history(session)
-        history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        save_history(session, history)
-
-    result = [response.content]
+    result = [response.content] + code_output(response)
+    generated = []
     if response.image_outputs:
         result.append("\n\n**Generated Images:**")
         for i, output in enumerate(response.image_outputs, 1):
             path = save_generated_image(output.image, output.mime_type, i)
+            generated.append({"type": "image", "source": str(path)})
             ref = f" (id `{output.image_uuid}`)" if output.image_uuid else ""
             result.append(f"- Image {i}: `{path}`{ref}")
+
+    if session:
+        save_turn(session, prompt, response.content, system_prompt, attachments, generated)
+
     if response.citations:
         result.append("\n\n**Sources:**")
         for url in response.citations:
@@ -824,6 +832,7 @@ async def stateful_chat(
 
     The xAI API stores every turn so the client only needs to send the latest
     prompt plus `previous_response_id`. Omit `response_id` to start a new thread.
+    xAI deletes stored turns after 30 days.
 
     Args:
         prompt: User message to append.
@@ -901,8 +910,9 @@ async def upload_file(file_path: str, expires_after: Optional[int] = None):
 
     Args:
         file_path: Absolute or relative path to the local file.
-        expires_after: Optional TTL in seconds. The file is deleted from xAI
-            automatically once it expires (omit to keep the file indefinitely).
+        expires_after: Optional TTL in seconds, from 3600 (1 hour) to 2592000 (30 days).
+            The file is deleted from xAI automatically once it expires (omit to keep
+            the file indefinitely).
 
     Returns:
         Markdown block with the assigned file ID, filename, and size.
@@ -930,20 +940,23 @@ async def upload_file(file_path: str, expires_after: Optional[int] = None):
 async def list_files(
     limit: int = 100,
     order: str = "desc",
-    sort_by: str = "created_at"
+    sort_by: str = "created_at",
+    pagination_token: Optional[str] = None,
 ):
     """List files previously uploaded to xAI.
 
     Args:
-        limit: Maximum number of files to return (default 100).
+        limit: Maximum number of files to return (default and highest 100).
         order: `"asc"` or `"desc"` sort order (default `"desc"`).
-        sort_by: Field to sort by, such as `"created_at"`.
+        sort_by: Field to sort by: `"created_at"`, `"filename"` or `"size"`.
+        pagination_token: Token from the previous reply, to get the next page.
 
     Returns:
         Markdown list of files with ID, filename, and size, or a placeholder when empty.
+        Ends with a token for the next page when there are more files.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
-    response = await client.files.list(limit=limit, order=order, sort_by=sort_by)
+    response = await client.files.list(limit=limit, order=order, sort_by=sort_by, pagination_token=pagination_token)
     await client.close()
     
     if not response.data:
@@ -951,6 +964,8 @@ async def list_files(
     result = ["**Files:**\n"]
     for f in response.data:
         result.append(f"- `{f.id}` — {f.filename} ({f.size} bytes)")
+    if response.pagination_token:
+        result.append(f"\nThere are more files. Next page: `pagination_token={response.pagination_token}`")
     return "\n".join(result)
 
 
@@ -968,7 +983,8 @@ async def get_file(file_id: str):
     file_info = await client.files.get(file_id)
     await client.close()
     
-    return f"**File ID:** `{file_info.id}`\n**Filename:** {file_info.filename}\n**Size:** {file_info.size} bytes\n**Created:** {file_info.created_at}"
+    created = file_info.created_at.ToDatetime().strftime('%d %b %Y %H:%M UTC')
+    return f"**File ID:** `{file_info.id}`\n**Filename:** {file_info.filename}\n**Size:** {file_info.size} bytes\n**Created:** {created}"
 
 
 @mcp.tool(annotations=READONLY)
@@ -1024,6 +1040,7 @@ async def chat_with_files(
     session: Optional[str] = None,
     model: str = "grok-4.7",
     system_prompt: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
     show_usage: bool = False,
 ):
     """Chat with Grok using one or more previously uploaded files as context.
@@ -1035,37 +1052,28 @@ async def chat_with_files(
         prompt: Question or instruction about the attached files.
         file_ids: IDs of files previously returned by `upload_file`.
         session: Optional session name for persistent history in `chats/{session}.json`.
+            Later turns see the files again, also in `chat` with the same session.
         model: Grok model id (default `grok-4.7`).
-        system_prompt: Optional system instruction prepended to the conversation.
+        system_prompt: Optional system instruction. Saved with the session and reused on
+            later turns until you pass a new one.
+        reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
+            setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the reply (default False).
 
     Returns:
         Assistant reply, followed by a `**Sources:**` list when the model cites URLs.
     """
-    history = load_history(session) if session else []
-
     client = AsyncClient(api_key=XAI_API_KEY)
-    chat = client.chat.create(model=model)
+    attachments = [{"type": "file", "source": fid} for fid in file_ids]
+    chat_params = {"model": model}
+    if reasoning_effort:
+        chat_params["reasoning_effort"] = reasoning_effort
 
-    if system_prompt:
-        chat.append(system(system_prompt))
-
-    for message in history:
-        if message["role"] == "user":
-            chat.append(user(message["content"]))
-        elif message["role"] == "assistant":
-            chat.append(assistant(message["content"]))
-
-    file_attachments = [file(fid) for fid in file_ids]
-    chat.append(user(prompt, *file_attachments))
-    response = await chat.sample()
+    response = await sample_with_history(client, prompt, session, system_prompt, attachments, **chat_params)
     await client.close()
 
     if session:
-        history = load_history(session)
-        history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
-        save_history(session, history)
+        save_turn(session, prompt, response.content, system_prompt, attachments)
 
     result = [response.content]
     if response.citations:

@@ -8,6 +8,10 @@ services:
     container_name: grok-mcp-server
     environment:
       - XAI_API_KEY=${XAI_API_KEY}
+    volumes:
+      - ./chats:/app/chats
+      - ./images:/app/images
+      - ./videos:/app/videos
     stdin_open: true
     tty: true
     restart: unless-stopped
