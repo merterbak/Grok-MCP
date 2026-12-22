@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import base64
 from pathlib import Path
@@ -52,16 +53,23 @@ def usage_footer(*responses):
         return ""
     return "\n\n---\n" + " · ".join(parts)
 
+def session_path(session: str):
+    if not re.fullmatch(r"[\w .-]+", session):
+        raise ValueError("Invalid session name. Use only letters, numbers, spaces, dots, - and _")
+    return Path("chats") / f"{session}.json"
+
+
 def load_history(session: str):
-    path = Path("chats") / f"{session}.json"
+    path = session_path(session)
     if path.exists():
         return json.loads(path.read_text())
     return []
 
 
 def save_history(session: str, history: list):
-    Path("chats").mkdir(exist_ok=True)
-    (Path("chats") / f"{session}.json").write_text(json.dumps(history, indent=2, ensure_ascii=False))
+    path = session_path(session)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(history, indent=2, ensure_ascii=False))
 
 
 def build_params(**kwargs):

@@ -4,10 +4,10 @@ from typing import Dict, List, Optional
 from datetime import datetime
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from xai_sdk import Client, AsyncClient
+from xai_sdk import AsyncClient
 from xai_sdk.chat import user, system, assistant, image, file
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
-from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, load_history, save_history, save_generated_image, build_guidelines
+from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, load_history, save_history, save_generated_image, build_guidelines
 
 mcp = FastMCP(name="Grok MCP Server")
 READONLY = ToolAnnotations(readOnlyHint=True)
@@ -51,7 +51,7 @@ async def chat(
     """
     history = load_history(session) if session else []
 
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
     chat_params = {"model": model}
     if agent_count:
         chat_params["agent_count"] = agent_count
@@ -72,10 +72,11 @@ async def chat(
             grok.append(assistant(message["content"]))
 
     grok.append(user(prompt))
-    response = grok.sample()
-    client.close()
+    response = await grok.sample()
+    await client.close()
 
     if session:
+        history = load_history(session)
         history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
         history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
         save_history(session, history)
@@ -138,7 +139,7 @@ async def clear_chat_history(session: str = "default"):
     Returns:
         Confirmation string or a not-found message.
     """
-    path = Path("chats") / f"{session}.json"
+    path = session_path(session)
     if not path.exists():
         return f"No session `{session}` found."
     path.unlink()
@@ -153,11 +154,11 @@ async def list_models():
         Markdown sections for language models (input/output $/M tokens) and
         image generation models ($/image), each with the model's release date.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
     models_info = []
 
     models_info.append("# Language Models\n")
-    for m in client.models.list_language_models():
+    for m in await client.models.list_language_models():
         date = m.created.ToDatetime().strftime('%d %b %Y')
         inp = m.prompt_text_token_price / 10000
         out = m.completion_text_token_price / 10000
@@ -165,13 +166,13 @@ async def list_models():
         models_info.append(f"  Input: ${inp:g}/M · Output: ${out:g}/M\n")
 
     models_info.append("# Image Generation Models\n")
-    for m in client.models.list_image_generation_models():
+    for m in await client.models.list_image_generation_models():
         date = m.created.ToDatetime().strftime('%d %b %Y')
         price = m.image_price / 10000000000
         models_info.append(f"**{m.name}** — {date}")
         models_info.append(f"  ${price:g} per image\n")
 
-    client.close()
+    await client.close()
     return "\n".join(models_info)
 
 
@@ -215,7 +216,7 @@ async def generate_image(
         Markdown block listing each image as a saved local path when saving, otherwise
         as a temporary remote URL.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
 
     params = {"model": model, "prompt": prompt, "n": n, "image_format": image_format}
 
@@ -238,15 +239,15 @@ async def generate_image(
     if quality:
         params["quality"] = quality
 
-    images = client.image.sample_batch(**params)
-    client.close()
+    images = await client.image.sample_batch(**params)
+    await client.close()
 
     save_locally = save or image_format == "base64"
 
     result = ["## Generated Image(s)\n\n"]
     for i, img in enumerate(images, 1):
         if save_locally:
-            path = save_generated_image(img.image, "image/jpeg", i)
+            path = save_generated_image(await img.image, "image/jpeg", i)
             result.append(f"\n**Image {i}:** `{path}`\n\n")
         else:
             result.append(f"\n**Image {i}:** {img.url}\n\n")
@@ -293,7 +294,7 @@ async def generate_video(
     Returns:
         Markdown block with the generated video URL and actual duration.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
 
     params = {
         "model": model,
@@ -332,8 +333,8 @@ async def generate_video(
     if resolution:
         params["resolution"] = resolution
 
-    response = client.video.generate(**params)
-    client.close()
+    response = await client.video.generate(**params)
+    await client.close()
 
     footer = usage_footer(response) if show_usage else ""
     return f"## Generated Video\n\n\n**URL:** {response.url}\n\n\n**Duration:** {response.duration}s\n\n" + footer
@@ -363,14 +364,14 @@ async def extend_video(
     Returns:
         Markdown block with the extended video URL and total duration.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
 
     params = {"model": model, "prompt": prompt, "video_url": video_url}
     if duration:
         params["duration"] = duration
 
-    response = client.video.extend(**params)
-    client.close()
+    response = await client.video.extend(**params)
+    await client.close()
 
     footer = usage_footer(response) if show_usage else ""
     return f"## Extended Video\n\n\n**URL:** {response.url}\n\n\n**Duration:** {response.duration}s\n\n" + footer
@@ -405,7 +406,7 @@ async def chat_with_vision(
     """
     history = load_history(session) if session else []
 
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
     chat = client.chat.create(model=model, store_messages=False)
 
     for message in history:
@@ -429,10 +430,11 @@ async def chat_with_vision(
 
     user_content.append(prompt)
     chat.append(user(*user_content))
-    response = chat.sample()
-    client.close()
+    response = await chat.sample()
+    await client.close()
 
     if session:
+        history = load_history(session)
         history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
         history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
         save_history(session, history)
@@ -611,7 +613,7 @@ async def code_executor(
     Returns:
         Markdown with the final answer followed by each code execution block's stdout.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
     
     chat_params = {"model": model, "tools": [code_execution()], "include": ["code_execution_call_output"]}
     if max_turns:
@@ -619,9 +621,9 @@ async def code_executor(
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
-    response = chat.sample()
+    response = await chat.sample()
     
-    client.close()
+    await client.close()
 
     result = [response.content]
     if response.tool_outputs:
@@ -835,7 +837,7 @@ async def stateful_chat(
     Returns:
         Assistant reply followed by the new `**Response ID:**` to pass back next turn.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
 
     chat_params = {"model": model, "store_messages": True}
     if response_id:
@@ -848,8 +850,8 @@ async def stateful_chat(
         chat.append(system(system_prompt))
     chat.append(user(prompt))
     
-    response = chat.sample()
-    client.close()
+    response = await chat.sample()
+    await client.close()
 
     footer = usage_footer(response) if show_usage else ""
     return f"{response.content}\n\n**Response ID:** `{response.id}`" + footer
@@ -865,9 +867,9 @@ async def retrieve_stateful_response(response_id: str):
     Returns:
         The stored assistant reply and its `**Response ID:**`, or a not-found message.
     """
-    client = Client(api_key=XAI_API_KEY)
-    responses = client.chat.get_stored_completion(response_id)
-    client.close()
+    client = AsyncClient(api_key=XAI_API_KEY)
+    responses = await client.chat.get_stored_completion(response_id)
+    await client.close()
     if not responses:
         return f"No response found for id {response_id}"
     response = responses[0] if isinstance(responses, list) else responses
@@ -884,9 +886,9 @@ async def delete_stateful_response(response_id: str):
     Returns:
         Confirmation string with the deleted response ID.
     """
-    client = Client(api_key=XAI_API_KEY)
-    client.chat.delete_stored_completion(response_id)
-    client.close()
+    client = AsyncClient(api_key=XAI_API_KEY)
+    await client.chat.delete_stored_completion(response_id)
+    await client.close()
     return f"Deleted response `{response_id}`"
 
 
@@ -905,7 +907,7 @@ async def upload_file(file_path: str, expires_after: Optional[int] = None):
     Returns:
         Markdown block with the assigned file ID, filename, and size.
     """
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
 
     path = Path(file_path)
     if not path.exists():
@@ -915,8 +917,8 @@ async def upload_file(file_path: str, expires_after: Optional[int] = None):
     if expires_after:
         upload_params["expires_after"] = expires_after
 
-    uploaded = client.files.upload(file_path, **upload_params)
-    client.close()
+    uploaded = await client.files.upload(file_path, **upload_params)
+    await client.close()
 
     result = f"**File uploaded successfully**\n- **File ID:** `{uploaded.id}`\n- **Filename:** {uploaded.filename}\n- **Size:** {uploaded.size} bytes"
     if expires_after:
@@ -940,9 +942,9 @@ async def list_files(
     Returns:
         Markdown list of files with ID, filename, and size, or a placeholder when empty.
     """
-    client = Client(api_key=XAI_API_KEY)
-    response = client.files.list(limit=limit, order=order, sort_by=sort_by)
-    client.close()
+    client = AsyncClient(api_key=XAI_API_KEY)
+    response = await client.files.list(limit=limit, order=order, sort_by=sort_by)
+    await client.close()
     
     if not response.data:
         return "No files found."
@@ -962,9 +964,9 @@ async def get_file(file_id: str):
     Returns:
         Markdown block with the file's ID, filename, size, and creation time.
     """
-    client = Client(api_key=XAI_API_KEY)
-    file_info = client.files.get(file_id)
-    client.close()
+    client = AsyncClient(api_key=XAI_API_KEY)
+    file_info = await client.files.get(file_id)
+    await client.close()
     
     return f"**File ID:** `{file_info.id}`\n**Filename:** {file_info.filename}\n**Size:** {file_info.size} bytes\n**Created:** {file_info.created_at}"
 
@@ -983,9 +985,9 @@ async def get_file_content(file_id: str, max_bytes: int = 500000):
     Returns:
         File text, with a truncation note appended when the content exceeds `max_bytes`.
     """
-    client = Client(api_key=XAI_API_KEY)
-    content = client.files.content(file_id)
-    client.close()
+    client = AsyncClient(api_key=XAI_API_KEY)
+    content = await client.files.content(file_id)
+    await client.close()
     
     total_size = len(content)
     truncated = total_size > max_bytes
@@ -1008,9 +1010,9 @@ async def delete_file(file_id: str):
     Returns:
         Confirmation string with the deleted file ID.
     """
-    client = Client(api_key=XAI_API_KEY)
-    delete_response = client.files.delete(file_id)
-    client.close()
+    client = AsyncClient(api_key=XAI_API_KEY)
+    delete_response = await client.files.delete(file_id)
+    await client.close()
     
     return f"Deleted file `{delete_response.id}`"
 
@@ -1042,7 +1044,7 @@ async def chat_with_files(
     """
     history = load_history(session) if session else []
 
-    client = Client(api_key=XAI_API_KEY)
+    client = AsyncClient(api_key=XAI_API_KEY)
     chat = client.chat.create(model=model)
 
     if system_prompt:
@@ -1056,10 +1058,11 @@ async def chat_with_files(
 
     file_attachments = [file(fid) for fid in file_ids]
     chat.append(user(prompt, *file_attachments))
-    response = chat.sample()
-    client.close()
+    response = await chat.sample()
+    await client.close()
 
     if session:
+        history = load_history(session)
         history.append({"role": "user", "content": prompt, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
         history.append({"role": "assistant", "content": response.content, "time": datetime.now().strftime("%d.%m.%Y %H:%M:%S")})
         save_history(session, history)
