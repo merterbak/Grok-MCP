@@ -112,17 +112,38 @@ After setting it up you’ll be able to just write the image’s file path (such
 
 ```
 
+### Docker (Optional)
+
+Build the image from inside the project directory:
+
+```bash
+docker build -t grok-mcp .
+```
+
+Then add this to your Claude Desktop configuration file. Claude starts the container by itself:
+
+```json
+{
+  "mcpServers": {
+    "grok": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-e", "XAI_API_KEY", "-v", "/path/to/folder:/path/to/folder", "-w", "/path/to/folder", "grok-mcp"],
+      "env": {
+        "XAI_API_KEY": "your_api_key_here"
+      }
+    }
+  }
+}
+```
+
+Chats, images, videos and audio are saved in `/path/to/folder`. Local files must also be in that folder, the container can't see the rest of your computer.
+
 ---
 
 For stdio:
 
 ```bash
 uv run python main.py
-```
-Docker:
-
-```bash
-docker compose up --build
 ```
 Mcp Inspector:
 
