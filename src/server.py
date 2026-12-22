@@ -2,14 +2,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime
 from itertools import groupby
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import ToolAnnotations
 from xai_sdk import AsyncClient
 from xai_sdk.chat import user, system
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
 from . import __version__
-from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY, save_file, voice_request
+from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY, save_file, voice_request, sample_with_progress
 
 
 class GrokServer(MCPServer):
@@ -259,6 +259,7 @@ async def generate_image(
 @mcp.tool()
 async def generate_video(
     prompt: str,
+    ctx: Context,
     model: str = "grok-imagine-video",
     image_path: Optional[str] = None,
     image_url: Optional[str] = None,
@@ -340,7 +341,7 @@ async def generate_video(
         params["resolution"] = resolution
 
     started = await client.video.start(**params)
-    result = await finish_video(client, started.request_id, "Generated Video", save, show_usage)
+    result = await finish_video(client, ctx, started.request_id, "Generated Video", save, show_usage)
     await client.close()
     return result
 
@@ -349,6 +350,7 @@ async def generate_video(
 async def extend_video(
     prompt: str,
     video_url: str,
+    ctx: Context,
     model: str = "grok-imagine-video",
     duration: Optional[int] = None,
     save: bool = False,
@@ -380,13 +382,13 @@ async def extend_video(
         params["duration"] = duration
 
     started = await client.video.extend_start(**params)
-    result = await finish_video(client, started.request_id, "Extended Video", save, show_usage)
+    result = await finish_video(client, ctx, started.request_id, "Extended Video", save, show_usage)
     await client.close()
     return result
 
 
 @mcp.tool()
-async def get_video(request_id: str, save: bool = False, show_usage: bool = False):
+async def get_video(request_id: str, ctx: Context, save: bool = False, show_usage: bool = False):
     """Get a video that wasn't ready when `generate_video` or `extend_video` returned.
 
     Waits up to about 40 seconds. If the video still isn't ready, call this again.
@@ -400,7 +402,7 @@ async def get_video(request_id: str, save: bool = False, show_usage: bool = Fals
         Markdown block with the video URL and duration, or a note that it isn't ready yet.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
-    result = await finish_video(client, request_id, "Video", save, show_usage)
+    result = await finish_video(client, ctx, request_id, "Video", save, show_usage)
     await client.close()
     return result
 
@@ -540,6 +542,7 @@ async def chat_with_vision(
 @mcp.tool(annotations=READONLY)
 async def web_search(
     prompt: str,
+    ctx: Context,
     model: str = "grok-4.7",
     allowed_domains: Optional[List[str]] = None,
     excluded_domains: Optional[List[str]] = None,
@@ -602,7 +605,7 @@ async def web_search(
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
-    response = await chat.sample()
+    response = await sample_with_progress(chat, ctx)
     
     await client.close()
 
@@ -618,6 +621,7 @@ async def web_search(
 @mcp.tool(annotations=READONLY)
 async def x_search(
     prompt: str,
+    ctx: Context,
     model: str = "grok-4.7",
     allowed_x_handles: Optional[List[str]] = None,
     excluded_x_handles: Optional[List[str]] = None,
@@ -686,7 +690,7 @@ async def x_search(
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
-    response = await chat.sample()
+    response = await sample_with_progress(chat, ctx)
     
     await client.close()
 
@@ -702,6 +706,7 @@ async def x_search(
 @mcp.tool()
 async def code_executor(
     prompt: str,
+    ctx: Context,
     model: str = "grok-4.7",
     max_turns: Optional[int] = None,
     reasoning_effort: Optional[str] = None,
@@ -735,7 +740,7 @@ async def code_executor(
     
     chat = client.chat.create(**chat_params)
     chat.append(user(prompt))
-    response = await chat.sample()
+    response = await sample_with_progress(chat, ctx)
     
     await client.close()
 
@@ -747,6 +752,7 @@ async def code_executor(
 @mcp.tool()
 async def grok_agent(
     prompt: str,
+    ctx: Context,
     session: Optional[str] = None,
     model: str = "grok-4.7",
     file_ids: Optional[List[str]] = None,
@@ -885,7 +891,7 @@ async def grok_agent(
         for path in image_paths:
             attachments.append({"type": "image", "source": str(Path(path).resolve())})
     
-    response = await sample_with_history(client, prompt, session, system_prompt, attachments, **chat_params)
+    response = await sample_with_history(client, prompt, session, system_prompt, attachments, ctx, **chat_params)
     await client.close()
 
     result = [response.content] + code_output(response)

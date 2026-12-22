@@ -138,7 +138,16 @@ def load_messages(history: list, system_prompt: str, sent: set, lost: set, room:
     return messages[::-1]
 
 
-async def sample_with_history(client, prompt: str, session: str = None, system_prompt: str = None, attachments=(), **params):
+async def sample_with_progress(chat, ctx):
+    steps = 0
+    async for response, chunk in chat.stream():
+        for call in chunk.tool_calls:
+            steps += 1
+            await ctx.report_progress(steps, message=f"{call.function.name} {call.function.arguments}"[:200])
+    return response
+
+
+async def sample_with_history(client, prompt: str, session: str = None, system_prompt: str = None, attachments=(), ctx=None, **params):
     history = load_history(session) if session else []
     message = user(*[attach(item) for item in attachments], prompt)
     sent = {item["source"] for item in attachments}
@@ -148,7 +157,10 @@ async def sample_with_history(client, prompt: str, session: str = None, system_p
     while True:
         messages = load_messages(history, system_prompt, sent, lost, room)
         try:
-            return await client.chat.create(messages=[*messages, message], **params).sample()
+            chat = client.chat.create(messages=[*messages, message], **params)
+            if ctx:
+                return await sample_with_progress(chat, ctx)
+            return await chat.sample()
         except grpc.aio.AioRpcError as error:
             reason = error.details() or ""
             left = old - lost
@@ -237,8 +249,9 @@ def code_output(response):
     return result
 
 
-async def wait_for_video(client, request_id: str):
+async def wait_for_video(client, ctx, request_id: str):
     end = monotonic() + VIDEO_WAIT
+    done = 0
     while monotonic() < end:
         result = await client.video.get(request_id)
         if result.status == deferred_pb2.DeferredStatus.DONE:
@@ -248,12 +261,15 @@ async def wait_for_video(client, request_id: str):
             raise VideoGenerationError(error.code or "UNKNOWN", error.message or "no details given")
         if result.status == deferred_pb2.DeferredStatus.EXPIRED:
             raise RuntimeError(f"Video request {request_id} expired")
+        if result.response.progress > done:
+            done = result.response.progress
+            await ctx.report_progress(done, total=100, message="Making the video")
         await asyncio.sleep(2)
     return None
 
 
-async def finish_video(client, request_id: str, title: str, save: bool, show_usage: bool):
-    video = await wait_for_video(client, request_id)
+async def finish_video(client, ctx, request_id: str, title: str, save: bool, show_usage: bool):
+    video = await wait_for_video(client, ctx, request_id)
     if video is None:
         return f"The video isn't ready yet. Call `get_video` with request ID `{request_id}` to get it."
 
