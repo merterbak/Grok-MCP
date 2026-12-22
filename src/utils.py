@@ -15,6 +15,7 @@ from xai_sdk.tools import get_tool_call_type
 from xai_sdk.video import VideoResponse, VideoGenerationError
 
 load_dotenv(Path(__file__).parent.parent / ".env")
+load_dotenv(Path(__file__).parent.parent / "example.env")
 
 XAI_API_KEY = os.getenv("XAI_API_KEY", "")
 VIDEO_WAIT = 40

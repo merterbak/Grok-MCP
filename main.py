@@ -1,7 +1,7 @@
 import os
 import sys
 from dotenv import load_dotenv
-from src import main
+from src import main, mcp
 
 load_dotenv("example.env")
 

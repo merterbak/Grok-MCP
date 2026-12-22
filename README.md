@@ -30,13 +30,7 @@ git clone https://github.com/merterbak/Grok-MCP.git
 cd Grok-MCP
 ```
 
-2. Create a venv environment:
-```bash
-uv venv
-source .venv/bin/activate # macOS/Linux or .venv\Scripts\activate on Windows
-```
-
-3. Install dependencies:
+2. Install dependencies:
 
 ```bash
 uv sync
@@ -71,16 +65,16 @@ Add this to your Claude Desktop configuration file:
 
 ### Claude Code Integration
 
-Run this command from inside the project directory:
+Run this command to add Grok-MCP. `-s user` flag makes it available in all your projects, not just the current one.
 
 ```bash
-claude mcp add grok-mcp -e XAI_API_KEY=your_api_key_here -- uv run --directory /path/to/Grok-MCP python main.py
+claude mcp add grok-mcp -s user -e XAI_API_KEY=your_api_key_here -- uv run --directory /path/to/Grok-MCP python main.py
 ```
 
 Or if you have a `.env` file with your key:
 
 ```bash
- claude mcp add grok-mcp -- uv run --directory /path/to/Grok-MCP python main.py
+claude mcp add grok-mcp -s user -- uv run --directory /path/to/Grok-MCP python main.py
 ```
 
 Verify it's registered:
@@ -89,28 +83,11 @@ Verify it's registered:
 claude mcp list
 ```
 
-### Filesystem MCP (Optional)
+### Local Files and Images
 
-Claude Desktop can't send uploaded images in the chat to an MCP tool.
-The easiest way to give access to files directly from your computer is official Filesystem MCP server.
-After setting it up you’ll be able to just write the image’s file path (such as /Users/mert/Desktop/image.png) in chat and Claude can use it with any vision chat tool.
+Claude Desktop can't send uploaded images in the chat to an MCP tool. Write the file’s full path in the chat instead (such as /Users/mert/Desktop/image.png) and Grok-MCP reads it from your computer.
 
-```json
-{
-  "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-filesystem",
-        "/Users/<your-username>/Desktop",
-        "/Users/<your-username>/Downloads"
-      ]
-    }
-  }
-}
-
-```
+If you want Claude to find files without a path, also add the official [Filesystem MCP server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem).
 
 ### Docker (Optional)
 
@@ -148,7 +125,7 @@ uv run python main.py
 Mcp Inspector:
 
 ```bash
-mcp dev main.py
+npx @modelcontextprotocol/inspector uv run python main.py
 ```
 
 
@@ -156,7 +133,7 @@ mcp dev main.py
 
 Each tool has a full docstring in [src/server.py](src/server.py) with its arguments and return format. MCP client surfaces those directly, so this list is just a quick map of what's available.
 
-Note: For using images and files, you must provide paths to chat. See [Filesystem MCP (Optional)](#filesystem-mcp-optional) for setup.
+Note: For using images and files, you must provide paths to chat. See [Local Files and Images](#local-files-and-images).
 
 ### Chat and reasoning
 - `chat` — standard chat completion with optional persistent history, multi-agent support,

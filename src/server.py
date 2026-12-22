@@ -552,7 +552,8 @@ async def web_search(
         enable_image_understanding: Let the agent analyze images it encounters.
         enable_image_search: Let the agent search for and return image results.
         include_inline_citations: Embed `[1]`-style citation markers into the answer text.
-        max_turns: Cap the agent's reasoning/tool turns.
+        max_turns: Cap the agent's reasoning/tool turns. 1–2 is enough for a quick lookup,
+            3–5 for most research. Fewer turns are faster.
         reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
             setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the answer (default False).
@@ -633,7 +634,8 @@ async def x_search(
         enable_image_understanding: Let the agent analyze images in posts.
         enable_video_understanding: Let the agent analyze videos in posts (X Search only).
         include_inline_citations: Embed `[1]`-style citation markers into the answer.
-        max_turns: Cap the agent's reasoning/tool turns.
+        max_turns: Cap the agent's reasoning/tool turns. 1–2 is enough for a quick lookup,
+            3–5 for most research. Fewer turns are faster.
         reasoning_effort: `"low"`, `"medium"`, `"high"` or `"xhigh"`. Defaults to the model's own
             setting (`high` on grok-4.6 and grok-4.7).
         show_usage: Append a token usage and cost footer to the answer (default False).
@@ -795,7 +797,8 @@ async def grok_agent(
         include_inline_citations: Embed `[1]`-style citation markers into the answer.
         system_prompt: Optional system instruction. Saved with the session and reused on
             later turns until you pass a new one.
-        max_turns: Cap the agent's reasoning/tool turns.
+        max_turns: Cap the agent's reasoning/tool turns. 1–2 is enough for a quick lookup,
+            3–5 for most research. Fewer turns are faster.
         agent_count: 4 or 16. Only valid with `grok-4.20-multi-agent`.
         service_tier: `"default"` or `"priority"`. Priority is processed faster at a higher token price.
         guidelines: Moderation settings like `{"violence": "decline"}`. Categories are `nsfw`,
