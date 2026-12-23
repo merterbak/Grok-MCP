@@ -9,7 +9,7 @@ from xai_sdk import AsyncClient
 from xai_sdk.chat import user, system
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
 from . import __version__
-from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_video, LARGE_REPLY, save_file, voice_request, sample_with_progress
+from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_image, finish_video, LARGE_REPLY, save_file, show_pictures, voice_request, sample_with_progress
 
 
 class GrokServer(MCPServer):
@@ -20,7 +20,7 @@ class GrokServer(MCPServer):
             raise ToolError(f"{error}: {error.__cause__}") from error
 
 
-mcp = GrokServer(name="Grok MCP Server", version=__version__, instructions="Show output URLs as clickable links.")
+mcp = GrokServer(name="Grok MCP Server", version=__version__, instructions="Grok tools from xAI: X (Twitter) and web search, chat, images, videos, speech, transcription, code execution and files. Use them when the user mentions Grok, asks about posts on X, or wants to generate an image, video or speech. Show output URLs as clickable links.")
 READONLY = ToolAnnotations(readOnlyHint=True)
 
 # Note: Tools return strings not dicts because if you return a dict it shows up as hard to read raw JSON (lines all side by side for result text output) in the Claude UI and Claude Code.
@@ -213,7 +213,8 @@ async def generate_image(
 
     Returns:
         Markdown block listing each image as a saved local path when saving, otherwise
-        as a temporary remote URL.
+        as a temporary remote URL. The images are attached before the text in the same
+        order, up to 750 KB in total. `2k` images are larger, so only their path or URL comes.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
 
@@ -244,16 +245,18 @@ async def generate_image(
     save_locally = save or image_format == "base64"
 
     result = ["## Generated Image(s)\n\n"]
+    made = []
     for i, img in enumerate(images, 1):
         if not img.respect_moderation:
             result.append(f"\n**Image {i}:** blocked by moderation\n\n")
-        elif save_locally:
-            path = save_generated_image(await img.image, "image/jpeg", i)
-            result.append(f"\n**Image {i}:** `{path}`\n\n")
+        elif save_locally or resolution != "2k":
+            location, data = await finish_image(img, i, image_format, save_locally)
+            result.append(f"\n**Image {i}:** {location}\n\n")
+            made.append(data)
         else:
             result.append(f"\n**Image {i}:** {img.url}\n\n")
     footer = usage_footer(*images[:1]) if show_usage else ""
-    return "\n".join(result) + footer
+    return [*show_pictures(made), "\n".join(result) + footer]
 
 
 @mcp.tool()
@@ -349,8 +352,9 @@ async def generate_video(
 @mcp.tool()
 async def extend_video(
     prompt: str,
-    video_url: str,
     ctx: Context,
+    video_path: Optional[str] = None,
+    video_url: Optional[str] = None,
     model: str = "grok-imagine-video",
     duration: Optional[int] = None,
     save: bool = False,
@@ -358,13 +362,14 @@ async def extend_video(
 ):
     """Extend an existing video with a follow-up prompt.
 
-    Continues the source video seamlessly from its last frame. `duration` sets
+    Continues a local video or a video URL seamlessly from its last frame. `duration` sets
     the length of the extension only, not the total output. For example, a
     10 second input plus `duration=5` yields a 15 second final video. If it takes
     longer than about 40 seconds, the reply is a request ID for `get_video` instead.
 
     Args:
         prompt: What should happen in the extended segment.
+        video_path: Local source video (.mp4, 2–15 s, up to about 15 MB).
         video_url: Public URL of the source video (.mp4, 2–15 s).
         model: Video model (default `grok-imagine-video`, the only one that extends videos).
         duration: Length of the extension in seconds (2–10, default 6).
@@ -372,12 +377,18 @@ async def extend_video(
         show_usage: Append a token usage and cost footer to the result (default False).
 
     Returns:
-        Markdown block with the extended video URL and total duration, or a request ID
+        Markdown block with the extended video URL and the added length, or a request ID
         when the video isn't ready yet.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
 
-    params = {"model": model, "prompt": prompt, "video_url": video_url}
+    params = {"model": model, "prompt": prompt}
+    if video_path:
+        base64_string = encode_video_to_base64(video_path)
+        ext = Path(video_path).suffix.lower().replace('.', '')
+        params["video_url"] = f"data:video/{ext};base64,{base64_string}"
+    elif video_url:
+        params["video_url"] = video_url
     if duration:
         params["duration"] = duration
 
@@ -728,7 +739,8 @@ async def code_executor(
     Returns:
         Markdown with the final answer, then what each code run printed, then the paths of
         the files the code made, saved under `images/`. Common types like PNG, CSV, XLSX and
-        PDF come back, SVG doesn't.
+        PDF come back, SVG doesn't. PNG and JPEG files are attached before the text in the
+        same order, up to 750 KB in total.
     """
     client = AsyncClient(api_key=XAI_API_KEY, channel_options=LARGE_REPLY)
     
@@ -744,9 +756,10 @@ async def code_executor(
     
     await client.close()
 
-    result = [response.content] + code_output(response)
+    lines, made = code_output(response)
+    result = [response.content] + lines
     footer = usage_footer(response) if show_usage else ""
-    return "\n".join(result) + footer
+    return [*show_pictures(made), "\n".join(result) + footer]
 
 
 @mcp.tool()
@@ -828,7 +841,8 @@ async def grok_agent(
         Markdown with the answer body, then `**Code Output(s):**` blocks when the agent ran code
         and a `**Files:**` list of the files that code made, saved under `images/`, then a
         `**Generated Images:**` list of saved file paths when the agent produced images, then a
-        `**Sources:**` list when citations exist.
+        `**Sources:**` list when citations exist. The images are attached before the text in the
+        same order, up to 750 KB in total.
     """
     client = AsyncClient(api_key=XAI_API_KEY, channel_options=LARGE_REPLY)
 
@@ -894,12 +908,14 @@ async def grok_agent(
     response = await sample_with_history(client, prompt, session, system_prompt, attachments, ctx, **chat_params)
     await client.close()
 
-    result = [response.content] + code_output(response)
+    lines, made = code_output(response)
+    result = [response.content] + lines
     generated = []
     if response.image_outputs:
         result.append("\n\n**Generated Images:**")
         for i, output in enumerate(response.image_outputs, 1):
             path = save_generated_image(output.image, output.mime_type, i)
+            made.append(output.image)
             generated.append({"type": "image", "source": str(path)})
             ref = f" (id `{output.image_uuid}`)" if output.image_uuid else ""
             result.append(f"- Image {i}: `{path}`{ref}")
@@ -912,7 +928,7 @@ async def grok_agent(
         for url in response.citations:
             result.append(f"- {url}")
     footer = usage_footer(response) if show_usage else ""
-    return "\n".join(result) + footer
+    return [*show_pictures(made), "\n".join(result) + footer]
 
 
 @mcp.tool()

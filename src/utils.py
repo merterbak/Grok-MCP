@@ -9,6 +9,7 @@ from time import monotonic
 import grpc
 import httpx
 from dotenv import load_dotenv
+from mcp.server.mcpserver import Image
 from xai_sdk.chat import user, system, assistant, image, file
 from xai_sdk.proto import deferred_pb2
 from xai_sdk.tools import get_tool_call_type
@@ -20,6 +21,7 @@ load_dotenv(Path(__file__).parent.parent / "example.env")
 XAI_API_KEY = os.getenv("XAI_API_KEY", "")
 VIDEO_WAIT = 40
 MAX_ATTACHMENTS = 19_000_000
+MAX_PICTURES = 750_000
 LARGE_REPLY = [("grpc.max_receive_message_length", -1)]
 
 
@@ -216,6 +218,38 @@ def save_generated_image(data: bytes, mime_type: str, index: int):
     return save_file(data, f"{index}.{ext}")
 
 
+async def download(url: str):
+    async with httpx.AsyncClient(follow_redirects=True, timeout=30) as http:
+        response = await http.get(url)
+    return response.raise_for_status().content
+
+
+def image_type(data: bytes):
+    if data.startswith(b"\x89PNG"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+
+
+def show_pictures(files: list):
+    pictures = [data for data in files if image_type(data)]
+    while sum(map(len, pictures)) > MAX_PICTURES:
+        pictures.pop()
+    return [Image(data=data, format=image_type(data)) for data in pictures]
+
+
+async def finish_image(img, index: int, image_format: str, save: bool):
+    location, data = "" if image_format == "base64" else img.url, b""
+    try:
+        data = await download(location) if location else await img.image
+        if save:
+            mime_type = f"image/{image_type(data) or 'jpeg'}"
+            location = f"`{save_generated_image(data, mime_type, index)}`"
+    except (httpx.HTTPError, OSError) as error:
+        location += f"\n\n**Error:** {type(error).__name__}: {error}"
+    return location, data
+
+
 def code_output(response):
     printed = []
     files = {}
@@ -246,7 +280,7 @@ def code_output(response):
             result.append(f"- `{save_file(data, name)}`")
         except OSError as error:
             result.append(f"- {name} was not saved: {error}")
-    return result
+    return result, [data for name, data in files.values()]
 
 
 async def wait_for_video(client, ctx, request_id: str):
@@ -276,9 +310,7 @@ async def finish_video(client, ctx, request_id: str, title: str, save: bool, sho
     result = f"## {title}\n\n\n**URL:** {video.url}\n\n\n**Duration:** {video.duration}s\n\n"
     if save:
         try:
-            async with httpx.AsyncClient(follow_redirects=True, timeout=30) as http:
-                download = await http.get(video.url)
-            path = save_file(download.raise_for_status().content, "video.mp4", "videos")
+            path = save_file(await download(video.url), "video.mp4", "videos")
             result += f"\n**Saved to:** `{path}`\n\n"
         except (httpx.HTTPError, OSError) as error:
             result += f"\n**Not saved:** {type(error).__name__}: {error}\n\n"

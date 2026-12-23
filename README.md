@@ -158,7 +158,7 @@ Note: For using images and files, you must provide paths to chat. See [Local Fil
 - `generate_video` — text-to-video, image-to-video, or video editing with Grok Imagine. For simple
   videos `grok-imagine-video-1.5-lite` is the cheapest model. Pass `save=true` to also write the
   video to `videos/`, the URL stops working after 24 hours.
-- `extend_video` — extend an existing generated video with a follow-up prompt.
+- `extend_video` — extend a local video or a video URL with a follow-up prompt.
 - `get_video` — get a video that wasn't ready when `generate_video` or `extend_video` returned.
 
 ### Voice
