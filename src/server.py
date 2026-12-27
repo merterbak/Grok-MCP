@@ -1099,7 +1099,7 @@ async def get_file(file_id: str):
     return f"**File ID:** `{file_info.id}`\n**Filename:** {file_info.filename}\n**Size:** {file_info.size} bytes\n**Created:** {created}"
 
 
-@mcp.tool(annotations=READONLY)
+@mcp.tool()
 async def get_file_content(file_id: str, max_bytes: int = 500000):
     """Download the raw content of an uploaded file as text.
 
@@ -1112,11 +1112,19 @@ async def get_file_content(file_id: str, max_bytes: int = 500000):
 
     Returns:
         File text, with a truncation note appended when the content exceeds `max_bytes`.
+        Files that aren't plain text, like PDFs, are saved to `files/` and only the path comes back.
     """
     client = AsyncClient(api_key=XAI_API_KEY)
     content = await client.files.content(file_id)
+    file_info = await client.files.get(file_id)
     await client.close()
-    
+
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        path = save_file(content, file_info.filename, "files")
+        return f"This file isn't plain text. **Saved to:** `{path}`"
+
     total_size = len(content)
     truncated = total_size > max_bytes
     
