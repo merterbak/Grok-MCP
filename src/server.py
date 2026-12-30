@@ -9,6 +9,7 @@ from xai_sdk import AsyncClient
 from xai_sdk.chat import user, system
 from xai_sdk.tools import web_search as xai_web_search, x_search as xai_x_search, code_execution, image_generation as xai_image_generation
 from . import __version__
+from .path_security import AUDIO_EXTENSIONS, validate_local_file_path
 from .utils import encode_image_to_base64, encode_video_to_base64, build_params, usage_footer, XAI_API_KEY, session_path, read_history, load_history, sample_with_history, save_turn, save_generated_image, build_guidelines, code_output, finish_image, finish_video, LARGE_REPLY, save_file, show_pictures, voice_request, sample_with_progress
 
 
@@ -476,7 +477,8 @@ async def speech_to_text(
 
     params = build_params(language=language, diarize=diarize, keyterm=keyterms)
     if audio_path:
-        with open(audio_path, "rb") as audio:
+        safe_audio_path = validate_local_file_path(audio_path, allowed_extensions=AUDIO_EXTENSIONS)
+        with open(safe_audio_path, "rb") as audio:
             response = await voice_request("stt", data=params, files={"file": audio})
     else:
         response = await voice_request("stt", data=params, files={"url": (None, audio_url)})

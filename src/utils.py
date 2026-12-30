@@ -14,6 +14,7 @@ from xai_sdk.chat import user, system, assistant, image, file
 from xai_sdk.proto import deferred_pb2
 from xai_sdk.tools import get_tool_call_type
 from xai_sdk.video import VideoResponse, VideoGenerationError
+from .path_security import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, validate_local_file_path
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 load_dotenv(Path(__file__).parent.parent / "example.env")
@@ -26,18 +27,14 @@ LARGE_REPLY = [("grpc.max_receive_message_length", -1)]
 
 
 def encode_image_to_base64(image_path: str):
-    path = Path(image_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Image file not found: {image_path}")
-    with open(image_path, "rb") as image_file:
+    path = validate_local_file_path(image_path, allowed_extensions=IMAGE_EXTENSIONS)
+    with open(path, "rb") as image_file:
         return base64.b64encode(image_file.read()).decode("utf-8")
 
 
 def encode_video_to_base64(video_path: str):
-    path = Path(video_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Video file not found: {video_path}")
-    with open(video_path, "rb") as video_file:
+    path = validate_local_file_path(video_path, allowed_extensions=VIDEO_EXTENSIONS)
+    with open(path, "rb") as video_file:
         return base64.b64encode(video_file.read()).decode("utf-8")
 
 
@@ -100,7 +97,8 @@ def attach(item: dict):
         if source.startswith("http"):
             return file(url=source)
         if Path(source).is_absolute():
-            return file(data=Path(source).read_bytes(), filename=Path(source).name)
+            safe_path = validate_local_file_path(source)
+            return file(data=safe_path.read_bytes(), filename=safe_path.name)
         return file(source)
     if not source.startswith(("http", "data:")):
         ext = Path(source).suffix.lower().replace('.', '')
